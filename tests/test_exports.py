@@ -3,19 +3,28 @@ import json
 import sqlite3
 
 from decimal import Decimal
-from pathlib import Path
+
+import pytest
+
+from mockbase.exporter import DataExporter
 
 
-EXPORT_FOLDER = max(
-    Path("exports").glob("dataset_*"),
-    key=lambda path: path.name
-)
+@pytest.fixture
+def exporter(schema, validator):
+
+    return DataExporter(
+        schema,
+        validator.metadata
+    )
 
 
-def test_json_export():
-    file_path = EXPORT_FOLDER / "dataset.json"
+def test_json_export(exporter, dataset):
 
-    with open(file_path, encoding="utf-8") as file:
+    path = exporter.export_json(dataset)
+
+    assert path.exists()
+
+    with open(path, encoding="utf-8") as file:
         data = json.load(file)
 
     assert len(data["users"]) == 10
@@ -23,82 +32,82 @@ def test_json_export():
     assert len(data["orders"]) == 50
 
 
-def test_csv_export():
-    expected_counts = {
-        "users": 10,
-        "products": 20,
-        "orders": 50
-    }
+def test_csv_export(exporter, dataset, counts):
 
-    for table, count in expected_counts.items():
+    files = exporter.export_csv(dataset)
 
-        file_path = EXPORT_FOLDER / "csv" / f"{table}.csv"
+    assert len(files) == 3
+
+    for path in files:
+
+        assert path.exists()
 
         with open(
-            file_path,
+            path,
             newline="",
             encoding="utf-8"
         ) as file:
 
             records = list(csv.DictReader(file))
 
-        assert len(records) == count
+        assert len(records) == counts[path.stem]
 
 
-def test_sql_export():
-    source = sqlite3.connect(
-        "file:mockbase.db?mode=ro",
-        uri=True
-    )
+def test_sql_export(exporter, dataset, database):
 
-    target = sqlite3.connect(":memory:")
+    path = exporter.export_sql(dataset)
+
+    assert path.exists()
+
+    connection = sqlite3.connect(":memory:")
 
     try:
-        tables = source.execute("""
-            SELECT sql
-            FROM sqlite_master
-            WHERE type = 'table'
-            AND name NOT LIKE 'sqlite_%'
-        """).fetchall()
+
+        with database.engine.connect() as source:
+
+            tables = source.exec_driver_sql("""
+                SELECT sql
+                FROM sqlite_master
+                WHERE type = 'table'
+                AND name NOT LIKE 'sqlite_%'
+            """).fetchall()
 
         for table in tables:
-            target.execute(table[0])
+            connection.execute(table[0])
 
-        sql_file = EXPORT_FOLDER / "dataset.sql"
+        connection.execute("PRAGMA foreign_keys = ON")
 
-        target.execute("PRAGMA foreign_keys = ON")
-
-        target.executescript(
-            sql_file.read_text(encoding="utf-8")
+        connection.executescript(
+            path.read_text(encoding="utf-8")
         )
 
-        assert target.execute(
-            "SELECT COUNT(*) FROM users"
-        ).fetchone()[0] == 10
+        for table, expected in [
+            ("users", 10),
+            ("products", 20),
+            ("orders", 50)
+        ]:
 
-        assert target.execute(
-            "SELECT COUNT(*) FROM products"
-        ).fetchone()[0] == 20
+            result = connection.execute(
+                f"SELECT COUNT(*) FROM {table}"
+            ).fetchone()[0]
 
-        assert target.execute(
-            "SELECT COUNT(*) FROM orders"
-        ).fetchone()[0] == 50
+            assert result == expected
 
-        violations = target.execute(
+        violations = connection.execute(
             "PRAGMA foreign_key_check"
         ).fetchall()
 
         assert violations == []
 
     finally:
-        source.close()
-        target.close()
+        connection.close()
 
 
-def test_order_amounts():
-    file_path = EXPORT_FOLDER / "dataset.json"
+def test_order_amounts(exporter, dataset):
 
-    with open(file_path, encoding="utf-8") as file:
+    path = exporter.export_json(dataset)
+
+    with open(path, encoding="utf-8") as file:
         data = json.load(file)
 
     products = {
@@ -114,3 +123,28 @@ def test_order_amounts():
         )
 
         assert Decimal(order["total_amount"]) == expected
+
+
+def test_export_all(exporter, dataset):
+
+    result = exporter.export_all(dataset)
+
+    assert result["json"].exists()
+    assert result["sql"].exists()
+    assert len(result["csv"]) == 3
+
+
+def test_empty_csv(exporter):
+
+    files = exporter.export_csv({
+        "users": []
+    })
+
+    assert len(files) == 1
+    assert files[0].exists()
+
+
+def test_unsupported_serialization():
+
+    with pytest.raises(TypeError):
+        DataExporter.serialize_value(object())
