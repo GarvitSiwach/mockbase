@@ -1,4 +1,5 @@
 from faker import Faker
+import re
 
 
 class DataGenerator:
@@ -6,28 +7,44 @@ class DataGenerator:
     def __init__(self):
         self.fake = Faker("en_IN")
 
-    def generate_user(self, user_id):
-        return {
+    def generate_user(self, user_id, fields):
+        name = self.fake.name()
+        city = self.fake.city()
+
+        username = re.sub(r"[^a-z]", "", name.lower())
+
+        data = {
             "id": user_id,
-            "name": self.fake.name(),
-            "email": f"{self.fake.user_name()}{user_id}@example.com",
-            "phone": self.fake.phone_number(),
-            "city": self.fake.city(),
-            "address": self.fake.address(),
+            "name": name,
+            "email": f"{username}.{user_id}@example.com",
+            "phone": self.fake.numerify(
+                text=self.fake.random_element(
+                    elements=("6#########", "7#########",
+                              "8#########", "9#########")
+                )
+            ),
+            "city": city,
+            "address": f"{self.fake.street_address()}, {city}",
             "date_of_birth": self.fake.date_of_birth(
                 minimum_age=18,
                 maximum_age=60
-            ).isoformat()
+            ).isoformat(),
+            "company": self.fake.company(),
+            "job": self.fake.job(),
+            "country": "India"
         }
 
-    def generate_users(self, count):
+        return {
+            key: value
+            for key, value in data.items()
+            if key in fields
+        }
+
+    def generate_users(self, count, fields):
         if count < 0:
             raise ValueError("Count cannot be negative")
 
-        users = []
-
-        for i in range(1, count + 1):
-            user = self.generate_user(i)
-            users.append(user)
-
-        return users
+        return [
+            self.generate_user(i, fields)
+            for i in range(1, count + 1)
+        ]
