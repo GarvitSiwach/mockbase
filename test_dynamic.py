@@ -7,11 +7,12 @@ from mockbase.dynamic_generator import DynamicGenerator
 from mockbase.validator import ConstraintValidator
 
 
-def main():
+def test_dynamic_generation():
 
     database = DatabaseInspector("sqlite:///:memory:")
 
     try:
+
         with database.engine.begin() as connection:
 
             connection.execute(text("""
@@ -52,16 +53,16 @@ def main():
 
         schema = database.get_schema()
 
-        generator = DynamicGenerator(
-            schema,
-            seed=42
-        )
-
         counts = {
             "doctors": 10,
             "patients": 50,
             "appointments": 100
         }
+
+        generator = DynamicGenerator(
+            schema,
+            seed=42
+        )
 
         print("\n========== MockBase ==========\n")
 
@@ -69,13 +70,15 @@ def main():
 
         print("\n========== Sample Data ==========")
 
-        for table, records in data.items():
+        for table, count in counts.items():
 
-            print(f"\n{table.upper()}")
+            assert len(data[table]) == count
+
+            print(f"\n{table.upper()}: {count} rows")
 
             print(
                 json.dumps(
-                    records[:2],
+                    data[table][:2],
                     indent=4,
                     default=str,
                     ensure_ascii=False
@@ -84,6 +87,22 @@ def main():
 
         print("\n========== Validation ==========\n")
 
+        doctor_ids = {
+            row["id"]
+            for row in data["doctors"]
+        }
+
+        patient_ids = {
+            row["id"]
+            for row in data["patients"]
+        }
+
+        for row in data["appointments"]:
+
+            assert row["doctor_id"] in doctor_ids
+
+            assert row["patient_id"] in patient_ids
+
         validator = ConstraintValidator(
             database.engine,
             schema
@@ -91,40 +110,64 @@ def main():
 
         validator.validate(data)
 
-        assert len(data["doctors"]) == 10
-        assert len(data["patients"]) == 50
-        assert len(data["appointments"]) == 100
-
-        doctor_ids = {
-            doctor["id"]
-            for doctor in data["doctors"]
-        }
-
-        patient_ids = {
-            patient["id"]
-            for patient in data["patients"]
-        }
-
-        for appointment in data["appointments"]:
-
-            assert appointment["doctor_id"] in doctor_ids
-
-            assert appointment["patient_id"] in patient_ids
-
         print("\nDynamic generation: PASSED")
         print("Foreign key validation: PASSED")
         print("Constraint validation: PASSED")
+
+        print("\n========== Batch Testing ==========\n")
+
+        for size in (1, 7, 10, 1000):
+
+            generator = DynamicGenerator(
+                schema,
+                seed=42
+            )
+
+            actual = {
+                table: []
+                for table in counts
+            }
+
+            for table, batch in generator.generate_batches(
+                counts,
+                batch_size=size
+            ):
+
+                assert 0 < len(batch) <= size
+
+                actual[table].extend(batch)
+
+            assert actual == data, (
+                f"Batch mismatch at size {size}"
+            )
+
+            print(
+                f"Batch size {size}: "
+                f"All 160 records match"
+            )
+
+        empty = DynamicGenerator(
+            schema,
+            seed=42
+        )
+
+        assert list(empty.generate_batches({})) == []
+
+        print("Empty dataset: PASSED")
 
         total = sum(
             len(records)
             for records in data.values()
         )
 
+        print("\n========== Final Summary ==========")
+
         print(f"Total records generated: {total}")
+        print("All dynamic generation tests passed.")
 
     finally:
         database.close()
 
 
 if __name__ == "__main__":
-    main()
+    test_dynamic_generation()

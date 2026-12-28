@@ -1,7 +1,7 @@
 import random
 import re
 
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from faker import Faker
@@ -16,11 +16,12 @@ class DynamicGenerator:
         self.seed = seed
         self.fake = Faker("en_IN")
         self.random = random.Random(seed)
-        self.resolver = DependencyResolver(schema)
-        self.data = {}
 
         if seed is not None:
             self.fake.seed_instance(seed)
+
+        self.resolver = DependencyResolver(schema)
+        self.data = {}
 
     def generate_value(self, column, row_id):
 
@@ -31,25 +32,31 @@ class DynamicGenerator:
             return self.random.choice([True, False])
 
         if "DATE" in datatype or "TIME" in datatype:
-            generated_date = date(2020, 1, 1) + timedelta(
+
+            day = date(2020, 1, 1) + timedelta(
                 days=self.random.randint(0, 2000)
             )
 
             if "TIME" in datatype:
-                from datetime import datetime, time
 
-                return datetime.combine(
-                    generated_date,
-                    time(
-                        self.random.randrange(24),
-                        self.random.randrange(60)
-                    )
+                clock = time(
+                    self.random.randrange(24),
+                    self.random.randrange(60)
                 )
 
-            return generated_date
+                if (
+                    datatype.startswith("TIME")
+                    and not datatype.startswith("TIMESTAMP")
+                ):
+                    return clock
+
+                return datetime.combine(day, clock)
+
+            return day
 
         if "INT" in datatype:
-            if "age" == name:
+
+            if name == "age":
                 return self.random.randint(18, 65)
 
             if "salary" in name:
@@ -61,16 +68,16 @@ class DynamicGenerator:
             return self.random.randint(1, 10000)
 
         if any(
-            item in datatype
-            for item in ["DECIMAL", "NUMERIC"]
+            kind in datatype
+            for kind in ("DECIMAL", "NUMERIC")
         ):
             return Decimal(
                 self.random.randint(100, 1000000)
             ) / 100
 
         if any(
-            item in datatype
-            for item in ["FLOAT", "REAL", "DOUBLE"]
+            kind in datatype
+            for kind in ("FLOAT", "REAL", "DOUBLE")
         ):
             return round(
                 self.random.uniform(1, 10000),
@@ -78,8 +85,8 @@ class DynamicGenerator:
             )
 
         if not any(
-            item in datatype
-            for item in ["CHAR", "TEXT", "STRING"]
+            kind in datatype
+            for kind in ("CHAR", "TEXT", "STRING")
         ):
             raise ValueError(
                 f"Unsupported datatype: {datatype}"
@@ -137,14 +144,12 @@ class DynamicGenerator:
 
         return value
 
-    def generate_table(self, table_name, count):
+    def iter_table(self, table_name, count):
 
         details = self.schema[table_name]
 
         primary_keys = details["primary_keys"]
         foreign_keys = details["foreign_keys"]
-
-        records = []
 
         for row_id in range(1, count + 1):
 
@@ -152,21 +157,16 @@ class DynamicGenerator:
 
             for fk in foreign_keys:
 
-                parent_table = fk["references_table"]
+                parent_name = fk["references_table"]
 
-                parent_records = self.data.get(
-                    parent_table,
-                    []
-                )
+                parents = self.data.get(parent_name)
 
-                if not parent_records:
+                if not parents:
                     raise ValueError(
-                        f"No parent records in {parent_table}"
+                        f"No parent records in {parent_name}"
                     )
 
-                parent = self.random.choice(
-                    parent_records
-                )
+                parent = self.random.choice(parents)
 
                 for local, remote in zip(
                     fk["columns"],
@@ -184,13 +184,13 @@ class DynamicGenerator:
 
                 if name in primary_keys:
 
-                    if "INT" in column["type"].upper():
-                        record[name] = row_id
-                    else:
+                    if "INT" not in column["type"].upper():
                         raise ValueError(
                             f"Unsupported primary key: "
                             f"{table_name}.{name}"
                         )
+
+                    record[name] = row_id
 
                 else:
                     record[name] = self.generate_value(
@@ -198,44 +198,127 @@ class DynamicGenerator:
                         row_id
                     )
 
-            records.append(record)
+            yield record
 
-        return records
+    def generate_table(self, table_name, count):
+
+        return list(
+            self.iter_table(table_name, count)
+        )
+
+    def validate_counts(self, record_counts):
+
+        unknown = set(record_counts) - set(self.schema)
+
+        if unknown:
+            raise ValueError(
+                f"Unknown tables: {unknown}"
+            )
+
+        for table, count in record_counts.items():
+
+            if type(count) is not int or count < 0:
+                raise ValueError(
+                    f"Invalid record count for {table}"
+                )
 
     def generate(self, record_counts):
 
+        self.validate_counts(record_counts)
+
         self.data = {}
-
-        unknown_tables = (
-            set(record_counts) - set(self.schema)
-        )
-
-        if unknown_tables:
-            raise ValueError(
-                f"Unknown tables: {unknown_tables}"
-            )
 
         generation_order = (
             self.resolver.get_generation_order()
         )
 
-        for table_name in generation_order:
+        for table in generation_order:
 
-            count = record_counts.get(table_name, 0)
+            count = record_counts.get(table, 0)
 
-            if type(count) is not int or count < 0:
-                raise ValueError(
-                    f"Invalid count for {table_name}"
-                )
-
-            self.data[table_name] = self.generate_table(
-                table_name,
+            self.data[table] = self.generate_table(
+                table,
                 count
             )
 
-            print(
-                f"Generated {count} records "
-                f"for {table_name}"
+        return self.data
+
+    def get_required_keys(self):
+
+        required = {}
+
+        for details in self.schema.values():
+
+            for fk in details["foreign_keys"]:
+
+                parent = fk["references_table"]
+
+                required.setdefault(
+                    parent,
+                    set()
+                ).update(
+                    fk["references_columns"]
+                )
+
+        return required
+
+    def generate_batches(
+        self,
+        record_counts,
+        batch_size=1000
+    ):
+
+        if type(batch_size) is not int or batch_size <= 0:
+            raise ValueError(
+                "Batch size must be a positive integer"
             )
 
-        return self.data
+        self.validate_counts(record_counts)
+
+        self.data = {}
+
+        required = self.get_required_keys()
+
+        generation_order = (
+            self.resolver.get_generation_order()
+        )
+
+        try:
+
+            for table in generation_order:
+
+                count = record_counts.get(table, 0)
+
+                keys = required.get(table)
+
+                if keys:
+                    self.data[table] = []
+
+                batch = []
+
+                for row in self.iter_table(table, count):
+
+                    if keys:
+
+                        cached_keys = {
+                            key: row[key]
+                            for key in keys
+                        }
+
+                        self.data[table].append(
+                            cached_keys
+                        )
+
+                    batch.append(row)
+
+                    if len(batch) == batch_size:
+
+                        yield table, batch
+
+                        batch = []
+
+                if batch:
+                    yield table, batch
+
+        finally:
+            self.data = {}
