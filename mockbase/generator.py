@@ -1,11 +1,16 @@
-from faker import Faker
 import re
+
+from faker import Faker
 
 
 class DataGenerator:
 
-    def __init__(self):
+    def __init__(self, seed=None):
         self.fake = Faker("en_IN")
+        self.seed = seed
+
+        if seed is not None:
+            self.fake.seed_instance(seed)
 
     def generate_user(self, user_id, fields):
         name = self.fake.name()
@@ -19,8 +24,12 @@ class DataGenerator:
             "email": f"{username}.{user_id}@example.com",
             "phone": self.fake.numerify(
                 text=self.fake.random_element(
-                    elements=("6#########", "7#########",
-                              "8#########", "9#########")
+                    elements=(
+                        "6#########",
+                        "7#########",
+                        "8#########",
+                        "9#########"
+                    )
                 )
             ),
             "city": city,

@@ -9,10 +9,17 @@ from mockbase.generator import DataGenerator
 
 class RelationalGenerator:
 
-    def __init__(self, schema):
+    def __init__(self, schema, seed=None):
         self.schema = schema
+        self.seed = seed
+
         self.fake = Faker("en_IN")
-        self.generator = DataGenerator()
+        self.random = random.Random(seed)
+
+        if seed is not None:
+            self.fake.seed_instance(seed)
+
+        self.generator = DataGenerator(seed)
         self.resolver = DependencyResolver(schema)
         self.data = {}
 
@@ -48,13 +55,13 @@ class RelationalGenerator:
             product = {
                 "id": i,
                 "name": (
-                    f"{random.choice(product_names)} "
+                    f"{self.random.choice(product_names)} "
                     f"{self.fake.bothify(text='??-####')}"
                 ),
                 "price": Decimal(
-                    random.randint(10000, 10000000)
+                    self.random.randint(10000, 10000000)
                 ) / 100,
-                "stock": random.randint(10, 500)
+                "stock": self.random.randint(10, 500)
             }
 
             products.append(product)
@@ -74,10 +81,10 @@ class RelationalGenerator:
 
         for i in range(1, count + 1):
 
-            user = random.choice(users)
-            product = random.choice(products)
+            user = self.random.choice(users)
+            product = self.random.choice(products)
 
-            quantity = random.randint(1, 5)
+            quantity = self.random.randint(1, 5)
 
             total_amount = product["price"] * quantity
 
