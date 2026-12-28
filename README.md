@@ -83,6 +83,13 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 ```
 
+**Windows (PowerShell)**
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+```
+
 Install MockBase.
 
 ```bash
@@ -120,6 +127,25 @@ Generate synthetic data.
 ```bash
 mockbase generate --users 100 --products 200 --orders 500
 ```
+
+## Generated Output
+
+Generated datasets are automatically saved inside
+the `exports/` directory.
+
+```text
+exports/
+└── dataset_YYYYMMDD_HHMMSS_microseconds/
+    ├── dataset.json
+    ├── dataset.sql
+    └── csv/
+        ├── users.csv
+        ├── products.csv
+        └── orders.csv
+```
+
+MockBase validates generated records using a temporary
+database without modifying your original database.
 
 ## CLI Usage
 
