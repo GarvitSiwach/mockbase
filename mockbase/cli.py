@@ -1,244 +1,544 @@
-import argparse
+import csv
 import json
-import time
 
+from contextlib import contextmanager, ExitStack
+from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
 
+import typer
+
+from rich.console import Console
+from rich.progress import Progress
+from rich.table import Table
+
+from sqlalchemy import URL, create_engine, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from mockbase.database import DatabaseInspector
-from mockbase.dependency import DependencyResolver
-from mockbase.relational import RelationalGenerator
-from mockbase.validator import ConstraintValidator
-from mockbase.exporter import DataExporter
+from .database import DatabaseInspector
+from .dependency import DependencyResolver
+from .dynamic_generator import DynamicGenerator
+from .relational import RelationalGenerator
+from .validator import ConstraintValidator
 
 
-def inspect_database(database):
+app = typer.Typer(
+    no_args_is_help=True,
+    help="Generate relational SQLite test data."
+)
 
-    schema = database.get_schema()
+out = Console()
 
-    print("\n========== MockBase ==========")
-
-    print(f"\nTotal tables: {len(schema)}")
-
-    print(
-        json.dumps(
-            schema,
-            indent=4,
-            default=str
-        )
-    )
+sample = {
+    "users": 10,
+    "products": 20,
+    "orders": 50
+}
 
 
-def show_dependencies(database):
+@app.callback(invoke_without_command=True)
+def root(
+    ctx: typer.Context,
+    version: bool = False,
+    database: Path = Path("mockbase.db")
+):
 
-    schema = database.get_schema()
+    if version:
+        typer.echo("MockBase 0.2.0")
+        raise typer.Exit()
 
-    resolver = DependencyResolver(schema)
+    ctx.obj = database
 
-    graph, in_degree = resolver.build_graph()
-
-    print("\n========== Dependency Graph ==========\n")
-
-    for table, dependencies in graph.items():
-
-        print(f"{table} -> {dependencies}")
-
-    print("\n========== Generation Order ==========\n")
-
-    order = resolver.get_generation_order()
-
-    for index, table in enumerate(order, start=1):
-
-        print(f"{index}. {table}")
+    if ctx.invoked_subcommand is None:
+        typer.echo(ctx.get_help())
 
 
-def generate_data(database, args):
+@contextmanager
+def source(path):
 
-    schema = database.get_schema()
-
-    if set(schema) != {
-        "users",
-        "products",
-        "orders"
-    }:
-        raise ValueError(
-            "This command currently requires the "
-            "sample e-commerce schema."
-        )
-
-    counts = {
-        "users": args.users,
-        "products": args.products,
-        "orders": args.orders
-    }
-
-    start_time = time.perf_counter()
-
-    generator = RelationalGenerator(
-        schema,
-        seed=args.seed
-    )
-
-    print("\n========== Data Generation ==========\n")
-
-    data = generator.generate(counts)
-
-    print("\n========== Validation ==========\n")
-
-    validator = ConstraintValidator(
-        database.engine,
-        schema
-    )
-
-    validator.validate(data)
-
-    print("\n========== Export ==========\n")
-
-    exporter = DataExporter(
-        schema,
-        validator.metadata
-    )
-
-    if args.format == "json":
-        exporter.export_json(data)
-
-    elif args.format == "csv":
-        exporter.export_csv(data)
-
-    elif args.format == "sql":
-        exporter.export_sql(data)
-
-    else:
-        exporter.export_all(data)
-
-    elapsed = time.perf_counter() - start_time
-
-    total = sum(
-        len(records)
-        for records in data.values()
-    )
-
-    print("\n========== Summary ==========\n")
-
-    print(f"Total records: {total:,}")
-    print(f"Seed: {args.seed}")
-    print(f"Export format: {args.format.upper()}")
-    print(f"Execution time: {elapsed:.3f} seconds")
-    print(f"Export location: {exporter.export_folder}")
-
-    print("\nGeneration completed successfully.")
-
-
-def main():
-
-    parser = argparse.ArgumentParser(
-        prog="mockbase",
-        description="MockBase - Relational Test Data Generator"
-    )
-
-    parser.add_argument(
-        "--version",
-        action="version",
-        version="MockBase 0.1.0"
-    )
-
-    parser.add_argument(
-        "--database",
-        default="mockbase.db",
-        help="Path to SQLite database"
-    )
-
-    subparsers = parser.add_subparsers(
-        dest="command",
-        required=True
-    )
-
-    subparsers.add_parser(
-        "inspect",
-        help="Inspect database schema"
-    )
-
-    subparsers.add_parser(
-        "dependencies",
-        help="Display table dependencies"
-    )
-
-    generate_parser = subparsers.add_parser(
-        "generate",
-        help="Generate synthetic e-commerce data"
-    )
-
-    generate_parser.add_argument(
-        "--users",
-        type=int,
-        default=10
-    )
-
-    generate_parser.add_argument(
-        "--products",
-        type=int,
-        default=20
-    )
-
-    generate_parser.add_argument(
-        "--orders",
-        type=int,
-        default=50
-    )
-
-    generate_parser.add_argument(
-        "--seed",
-        type=int,
-        default=42
-    )
-
-    generate_parser.add_argument(
-        "--format",
-        choices=["json", "csv", "sql", "all"],
-        default="all"
-    )
-
-    args = parser.parse_args()
-
-    database_path = Path(args.database)
-
-    if not database_path.is_file():
-
-        parser.error(
-            f"Database not found: {database_path}"
-        )
-
-    database = None
+    db = None
 
     try:
 
-        database = DatabaseInspector(
-            f"sqlite:///{database_path.resolve()}"
+        if not path.is_file():
+            raise ValueError(
+                f"Database file missing: {path}"
+            )
+
+        db = DatabaseInspector(
+            URL.create(
+                "sqlite",
+                database=str(path.resolve())
+            )
         )
 
-        if args.command == "inspect":
-            inspect_database(database)
+        schema = db.get_schema()
 
-        elif args.command == "dependencies":
-            show_dependencies(database)
+        if not schema:
+            raise ValueError("No tables found.")
 
-        elif args.command == "generate":
-            generate_data(database, args)
+        yield db, schema
 
     except (
         ValueError,
         OSError,
         SQLAlchemyError
-    ) as error:
+    ) as exc:
 
-        parser.error(str(error))
+        out.print(
+            f"Error: {exc}",
+            style="red",
+            markup=False
+        )
+
+        raise typer.Exit(1) from exc
 
     finally:
 
-        if database is not None:
-            database.close()
+        if db is not None:
+            db.close()
+
+
+@app.command()
+def inspect(
+    ctx: typer.Context,
+    database: Path | None = None
+):
+    """Show columns, keys and unique constraints."""
+
+    with source(database or ctx.obj) as (_, schema):
+
+        out.print_json(data=schema)
+
+
+@app.command()
+def dependencies(
+    ctx: typer.Context,
+    database: Path | None = None
+):
+    """Show generation order and parent tables."""
+
+    with source(database or ctx.obj) as (_, schema):
+
+        report = Table(
+            "Order",
+            "Table",
+            "Depends on"
+        )
+
+        resolver = DependencyResolver(schema)
+
+        order = resolver.get_generation_order()
+
+        for i, name in enumerate(order, 1):
+
+            parents = [
+                fk["references_table"]
+                for fk in schema[name]["foreign_keys"]
+            ]
+
+            report.add_row(
+                str(i),
+                name,
+                ", ".join(parents) or "-"
+            )
+
+        out.print(report)
+
+
+def write_exports(
+    conn,
+    metadata,
+    order,
+    folder,
+    fmt,
+    size
+):
+
+    with ExitStack() as stack:
+
+        def open_file(name):
+
+            return stack.enter_context(
+                (folder / name).open(
+                    "w",
+                    encoding="utf-8",
+                    newline=""
+                )
+            )
+
+        js = (
+            open_file("dataset.json")
+            if fmt in ("all", "json")
+            else None
+        )
+
+        sql = (
+            open_file("dataset.sql")
+            if fmt in ("all", "sql")
+            else None
+        )
+
+        if js:
+            js.write("{")
+
+        if sql:
+            sql.write(
+                "PRAGMA foreign_keys=ON;\n"
+                "BEGIN;\n"
+            )
+
+        for index, name in enumerate(order):
+
+            table = metadata.tables[name]
+
+            if js:
+
+                js.write(
+                    ("," if index else "")
+                    + json.dumps(name)
+                    + ":["
+                )
+
+            with ExitStack() as files:
+
+                writer = None
+
+                if fmt in ("all", "csv"):
+
+                    if not name.isidentifier():
+                        raise ValueError(
+                            f"Unsupported CSV filename: {name}"
+                        )
+
+                    (folder / "csv").mkdir(
+                        exist_ok=True
+                    )
+
+                    file = files.enter_context(
+                        (
+                            folder / "csv" / f"{name}.csv"
+                        ).open(
+                            "x",
+                            newline="",
+                            encoding="utf-8"
+                        )
+                    )
+
+                    writer = csv.DictWriter(
+                        file,
+                        fieldnames=list(
+                            table.columns.keys()
+                        )
+                    )
+
+                    writer.writeheader()
+
+                first = True
+
+                result = conn.execute(
+                    select(table)
+                ).mappings()
+
+                for batch in result.partitions(size):
+
+                    for row in batch:
+
+                        values = dict(row)
+
+                        if writer:
+                            writer.writerow(values)
+
+                        if js:
+
+                            js.write(
+                                ("" if first else ",")
+                                + json.dumps(
+                                    values,
+                                    default=str
+                                )
+                            )
+
+                            first = False
+
+                        if sql:
+
+                            stmt = table.insert().values(
+                                **values
+                            )
+
+                            compiled = stmt.compile(
+                                dialect=conn.dialect,
+                                compile_kwargs={
+                                    "literal_binds": True
+                                }
+                            )
+
+                            sql.write(
+                                str(compiled) + ";\n"
+                            )
+
+            if js:
+                js.write("]")
+
+        if js:
+            js.write("}\n")
+
+        if sql:
+            sql.write("COMMIT;\n")
+
+
+@app.command()
+@app.command("validate")
+def generate(
+    ctx: typer.Context,
+    database: Path | None = None,
+    table: list[str] = typer.Option(
+        [],
+        "--table",
+        help="Repeat NAME=COUNT"
+    ),
+    rows: int | None = typer.Option(
+        None,
+        min=0,
+        help="Rows per table"
+    ),
+    users: int | None = None,
+    products: int | None = None,
+    orders: int | None = None,
+    seed: int = 42,
+    batch_size: int = typer.Option(
+        1000,
+        min=1
+    ),
+    format: str = "all",
+    interactive: bool = False,
+    validate_only: bool = False
+):
+    """Generate and validate synthetic relational data."""
+
+    start = perf_counter()
+
+    with source(database or ctx.obj) as (db, schema):
+
+        if format not in (
+            "all",
+            "csv",
+            "json",
+            "sql"
+        ):
+
+            raise ValueError(
+                "Format must be all, csv, json or sql."
+            )
+
+        resolver = DependencyResolver(schema)
+
+        order = resolver.get_generation_order()
+
+        legacy = {
+            "users": users,
+            "products": products,
+            "orders": orders
+        }
+
+        generic = (
+            bool(table)
+            or rows is not None
+            or interactive
+            or set(schema) != set(sample)
+        )
+
+        if generic:
+
+            if any(
+                value is not None
+                for value in legacy.values()
+            ):
+
+                raise ValueError(
+                    "Use --table for custom counts "
+                    "in dynamic mode."
+                )
+
+            counts = dict.fromkeys(
+                order,
+                rows if rows is not None else 0
+            )
+
+            if not (
+                table
+                or interactive
+                or rows is not None
+            ):
+
+                raise ValueError(
+                    "Supply --rows, --table or --interactive."
+                )
+
+            for item in table:
+
+                key, separator, value = item.partition("=")
+
+                if not separator or key not in schema:
+
+                    raise ValueError(
+                        f"Invalid table specification: {item}"
+                    )
+
+                counts[key] = int(value)
+
+            if interactive:
+
+                for key in order:
+
+                    counts[key] = typer.prompt(
+                        key,
+                        default=counts[key],
+                        type=int
+                    )
+
+            generator = DynamicGenerator(
+                schema,
+                seed
+            )
+
+            batches = generator.generate_batches(
+                counts,
+                batch_size
+            )
+
+        else:
+
+            counts = {
+                key: sample[key] if value is None else value
+                for key, value in legacy.items()
+            }
+
+            generator = RelationalGenerator(
+                schema,
+                seed
+            )
+
+            data = generator.generate(counts)
+
+            batches = (
+                (
+                    key,
+                    data[key][i:i + batch_size]
+                )
+                for key in order
+                for i in range(
+                    0,
+                    len(data[key]),
+                    batch_size
+                )
+            )
+
+        if any(
+            value < 0
+            for value in counts.values()
+        ):
+
+            raise ValueError(
+                "Counts must be nonnegative."
+            )
+
+        metadata = ConstraintValidator(
+            db.engine,
+            schema
+        ).metadata
+
+        with TemporaryDirectory() as tmp:
+
+            engine = create_engine(
+                URL.create(
+                    "sqlite",
+                    database=str(
+                        Path(tmp) / "check.db"
+                    )
+                )
+            )
+
+            try:
+
+                with engine.begin() as conn, Progress() as progress:
+
+                    conn.exec_driver_sql(
+                        "PRAGMA foreign_keys=ON"
+                    )
+
+                    metadata.create_all(conn)
+
+                    job = progress.add_task(
+                        "Validating",
+                        total=sum(counts.values())
+                    )
+
+                    for name, batch in batches:
+
+                        conn.execute(
+                            metadata.tables[name].insert(),
+                            batch
+                        )
+
+                        progress.advance(
+                            job,
+                            len(batch)
+                        )
+
+                if (
+                    ctx.command.name != "validate"
+                    and not validate_only
+                ):
+
+                    Path("exports").mkdir(
+                        exist_ok=True
+                    )
+
+                    timestamp = datetime.now().strftime(
+                        "dataset_%Y%m%d_%H%M%S_%f"
+                    )
+
+                    dest = Path("exports") / timestamp
+
+                    with (
+                        TemporaryDirectory(dir="exports") as work,
+                        engine.connect() as conn
+                    ):
+
+                        folder = Path(work) / "output"
+
+                        folder.mkdir()
+
+                        write_exports(
+                            conn,
+                            metadata,
+                            order,
+                            folder,
+                            format,
+                            batch_size
+                        )
+
+                        folder.rename(dest)
+
+                    out.print(
+                        f"Saved to {dest}",
+                        style="green"
+                    )
+
+            finally:
+                engine.dispose()
+
+        elapsed = perf_counter() - start
+
+        out.print(
+            f"Validated {sum(counts.values()):,} "
+            f"rows in {elapsed:.3f}s",
+            style="bold green"
+        )
 
 
 if __name__ == "__main__":
-    main()
+    app()
